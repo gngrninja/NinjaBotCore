@@ -111,26 +111,121 @@ namespace NinjaBotCore.Services
             return $"https://wow.zamimg.com/images/wow/icons/large/{normalized}";
         }
 
+        /// <summary>
+        /// Waits between tries of the startup checks. A database that restarts is back within about a
+        /// minute; past these the checks are left for the next start.
+        /// </summary>
+        internal static readonly TimeSpan[] StartupCheckRetryDelays =
+        {
+            TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120)
+        };
+
         private async Task RunUpdateLoopAsync(CancellationToken cancellationToken)
         {
-            // Get update intervals from config or use defaults
-            // NOTE: Mount updates have been moved to NinjaBotHelpers (StaticDataSyncWorker)
-            var tokenPriceInterval = _tokenService.GetUpdateInterval();
-
-            _logger.LogInformation("Token price update interval: {TokenMinutes}m", tokenPriceInterval.TotalMinutes);
-
-            // Wait for WoW API to complete initialization
-            _logger.LogInformation("Waiting for WoW API initialization...");
-            var initialized = await _wowApi.WaitForInitializationAsync(cancellationToken);
-            if (!initialized)
+            try
             {
-                _logger.LogWarning("WoW API initialization did not complete successfully. Some features may not work correctly.");
-            }
-            else
-            {
-                _logger.LogInformation("WoW API initialized successfully");
-            }
+                // Get update intervals from config or use defaults
+                // NOTE: Mount updates have been moved to NinjaBotHelpers (StaticDataSyncWorker)
+                var tokenPriceInterval = _tokenService.GetUpdateInterval();
 
+                _logger.LogInformation("Token price update interval: {TokenMinutes}m", tokenPriceInterval.TotalMinutes);
+
+                // Wait for WoW API to complete initialization
+                _logger.LogInformation("Waiting for WoW API initialization...");
+                var initialized = await _wowApi.WaitForInitializationAsync(cancellationToken);
+                if (!initialized)
+                {
+                    _logger.LogWarning("WoW API initialization did not complete successfully. Some features may not work correctly.");
+                }
+                else
+                {
+                    _logger.LogInformation("WoW API initialized successfully");
+                }
+
+                await RunStartupThenPricesAsync(
+                    EnsureStartupDataAsync,
+                    async ct =>
+                    {
+                        // Perform initial token price update for all regions
+                        await _tokenService.UpdateAllRegionsAsync(ct);
+
+                        // Start periodic token price updates
+                        // NOTE: Mount updates have been moved to NinjaBotHelpers (StaticDataSyncWorker)
+                        using var tokenPriceTimer = new PeriodicTimer(tokenPriceInterval);
+                        await _tokenService.RunPriceUpdatesAsync(tokenPriceTimer, ct);
+                    },
+                    StartupCheckRetryDelays, _logger, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogInformation("WowStaticDataService update loop cancelled");
+            }
+            catch (Exception ex)
+            {
+                // Nothing awaits this task, so an exception that got out would end it unseen.
+                _logger.LogError(ex, "WowStaticDataService update loop stopped; token prices will not update until the bot restarts");
+            }
+        }
+
+        /// <summary>
+        /// The startup checks, then the price updates. The checks are tried a few times and then given
+        /// up on; the price updates start whatever became of them. A database that was unreachable for
+        /// a few seconds at startup once ended this task at the checks, and token prices stood still
+        /// until the next restart.
+        /// </summary>
+        internal static async Task RunStartupThenPricesAsync(
+            Func<CancellationToken, Task> startupChecks,
+            Func<CancellationToken, Task> priceUpdates,
+            IReadOnlyList<TimeSpan> retryDelays,
+            ILogger logger,
+            CancellationToken cancellationToken)
+        {
+            await TryWithRetriesAsync(startupChecks, retryDelays, logger, "WoW static data startup check", cancellationToken);
+            await priceUpdates(cancellationToken);
+        }
+
+        /// <summary>
+        /// Runs a step, trying again after each wait in <paramref name="delays"/> when it throws.
+        /// Returns whether it finished. Only the caller's own cancellation gets out.
+        /// </summary>
+        internal static async Task<bool> TryWithRetriesAsync(
+            Func<CancellationToken, Task> step,
+            IReadOnlyList<TimeSpan> delays,
+            ILogger logger,
+            string what,
+            CancellationToken cancellationToken)
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    await step(cancellationToken);
+                    return true;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    if (attempt >= delays.Count)
+                    {
+                        logger.LogError(ex, "{What} failed {Attempts} times; leaving it until the next restart", what, attempt + 1);
+                        return false;
+                    }
+                    logger.LogWarning("{What} failed ({ErrorType}: {Error}); trying again in {Seconds}s",
+                        what, ex.GetType().Name, ex.Message, delays[attempt].TotalSeconds);
+                    await Task.Delay(delays[attempt], cancellationToken);
+                }
+            }
+        }
+
+        /// <summary>
+        /// First-run imports: fills the realm, class and race tables and queues a recipe sync when they
+        /// are empty. Safe to run again after a failure part-way.
+        /// </summary>
+        private async Task EnsureStartupDataAsync(CancellationToken cancellationToken)
+        {
             // Check if databases are empty and perform initial imports if needed
             // NOTE: Achievement, Pet, Mount, and Item sync has been moved to NinjaBotHelpers (StaticDataSyncWorker)
             // to avoid blocking bot startup. Only lightweight data (realms, classes, races) is synced here.
@@ -193,26 +288,6 @@ namespace NinjaBotCore.Services
                         await db.SaveChangesAsync();
                     }
                 }
-            }
-
-            // Perform initial token price update for all regions
-            await _tokenService.UpdateAllRegionsAsync(cancellationToken);
-
-            // Start periodic token price updates
-            // NOTE: Mount updates have been moved to NinjaBotHelpers (StaticDataSyncWorker)
-            using var tokenPriceTimer = new PeriodicTimer(tokenPriceInterval);
-
-            try
-            {
-                await _tokenService.RunPriceUpdatesAsync(tokenPriceTimer, cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                _logger.LogInformation("WowStaticDataService update loop cancelled");
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Unexpected error in WowStaticDataService update loop");
             }
         }
 
