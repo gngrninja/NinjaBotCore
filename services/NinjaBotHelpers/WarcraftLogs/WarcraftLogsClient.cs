@@ -178,7 +178,14 @@ public class WarcraftLogsClient
                 ? await _auth.SendOnceAsync(FetchAccessTokenAsync, send, budget.Token, cancellationToken)
                 : await _auth.SendAsync(FetchAccessTokenAsync, send, budget.Token, cancellationToken);
             if (!response.IsSuccessStatusCode)
-                throw new HttpRequestException($"WCL GraphQL failed with HTTP {(int)response.StatusCode}.", null, response.StatusCode);
+            {
+                // The Forever site's refusals say what is wrong with the key; see WclResponseBody.RefusalReasonAsync.
+                var reason = gameVersion == WowGameVersion.Forever
+                    ? await WclResponseBody.RefusalReasonAsync(response, budget.Token)
+                    : null;
+                throw new HttpRequestException(
+                    WclResponseBody.RefusalMessage("WCL GraphQL", (int)response.StatusCode, reason), null, response.StatusCode);
+            }
             var content = await WclResponseBody.ReadAsync(response, budget.Token);
             try
             {

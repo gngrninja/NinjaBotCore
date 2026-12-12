@@ -57,4 +57,58 @@ internal static class WclResponseBody
             }
         }
 
+#nullable enable
+    /// <summary>The longest refusal text worth a log line.</summary>
+    internal const int MaxRefusalReason = 200;
+
+    /// <summary>
+    /// What a site said when it refused a request: the "error" or "message" text of a JSON body, on
+    /// one line and cut short, or null when there is none to read. A status alone doesn't say what is
+    /// wrong with a key. Warcraft Logs' Forever site answers 401 to a key that hasn't been opted in to
+    /// its new rate limits and says so only in the body, which went unseen for two weeks.
+    /// Never throws: the caller reports the status either way, as it did before it asked for this.
+    /// </summary>
+    internal static async Task<string?> RefusalReasonAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return RefusalReason(await ReadAsync(response, cancellationToken));
+        }
+        catch (Exception)
+        {
+            // A body that can't be read, or isn't read in time, says nothing.
+            return null;
+        }
+    }
+
+    internal static string? RefusalReason(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return null;
+        Newtonsoft.Json.Linq.JToken json;
+        try { json = Newtonsoft.Json.Linq.JToken.Parse(body); }
+        catch (Newtonsoft.Json.JsonException) { return null; }
+        if (json is not Newtonsoft.Json.Linq.JObject refusal) return null;
+
+        foreach (var field in new[] { "error", "message" })
+        {
+            if (refusal[field] is not { Type: Newtonsoft.Json.Linq.JTokenType.String } value) continue;
+            var text = new StringBuilder();
+            foreach (var c in value.ToString())
+            {
+                // One line, whatever the site sent.
+                var printable = char.IsControl(c) || char.IsWhiteSpace(c) ? ' ' : c;
+                if (printable == ' ' && (text.Length == 0 || text[^1] == ' ')) continue;
+                text.Append(printable);
+            }
+            var reason = text.ToString().TrimEnd();
+            if (reason.Length == 0) continue;
+            return reason.Length <= MaxRefusalReason ? reason : reason[..MaxRefusalReason] + "…";
+        }
+        return null;
+    }
+
+    /// <summary>"X failed with HTTP 401: why", or without the why when the site gave none.</summary>
+    internal static string RefusalMessage(string what, int status, string? reason)
+        => reason == null ? $"{what} failed with HTTP {status}." : $"{what} failed with HTTP {status}: {reason}";
+#nullable restore
 }

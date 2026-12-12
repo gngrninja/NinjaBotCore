@@ -534,6 +534,7 @@ public class ForeverLogsTests
     private class Wcl : HttpMessageHandler
     {
         public HttpStatusCode Forever = HttpStatusCode.OK;
+        public string ForeverBody = @"{""data"":{""worldData"":{""regions"":[]}}}";
         public TimeSpan? ForeverRetryAfter;
         public int Tokens, ForeverCalls, MainCalls;
 
@@ -549,7 +550,7 @@ public class ForeverLogsTests
             {
                 Interlocked.Increment(ref ForeverCalls);
                 Assert.Equal("Bearer token", request.Headers.Authorization!.ToString());
-                var response = new HttpResponseMessage(Forever) { Content = new StringContent(@"{""data"":{""worldData"":{""regions"":[]}}}") };
+                var response = new HttpResponseMessage(Forever) { Content = new StringContent(ForeverBody) };
                 if (ForeverRetryAfter is { } wait) response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(wait);
                 return response;
             }
@@ -592,6 +593,58 @@ public class ForeverLogsTests
         var mainDown = Client(new MainIsDown(), mainLog.Object);
         await Assert.ThrowsAsync<HttpRequestException>(() => mainDown.QueryAsync("{ worldData { regions { slug } } }", null, WowGameVersion.Retail));
         Assert.Contains(LogLevel.Error, Levels(mainLog));
+    }
+
+    [Fact]
+    public async Task A_refusal_from_the_forever_site_is_logged_in_its_own_words()
+    {
+        // The site answers 401 to a key that isn't opted in to its new rate limits, and only the body
+        // says so. Logged as a bare status, that went unexplained for two weeks.
+        var log = new Mock<ILogger<WarcraftLogsV2Client>>();
+        var client = Client(new Wcl
+        {
+            Forever = HttpStatusCode.Unauthorized,
+            ForeverBody = @"{""status"":401,""error"":""To use the WoW Forever API, the API key must be opted into the new API rate limits. See https://forever.warcraftlogs.com/profile for opt-in.""}"
+        }, log.Object);
+
+        var refused = await Assert.ThrowsAsync<HttpRequestException>(
+            () => client.QueryAsync("{ worldData { regions { slug } } }", null, WowGameVersion.Forever));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        Assert.Contains("HTTP 401: To use the WoW Forever API, the API key must be opted into the new API rate limits.", refused.Message);
+        var lines = log.Invocations.Where(i => i.Method.Name == nameof(ILogger.Log)).Select(i => i.Arguments[2].ToString()).ToList();
+        Assert.Contains(lines, l => l.Contains("Forever site answered HTTP 401: To use the WoW Forever API, the API key must be opted into the new API rate limits."));
+        Assert.DoesNotContain(LogLevel.Error, Levels(log));
+    }
+
+    [Fact]
+    public async Task A_refusal_with_nothing_to_read_is_logged_by_its_status_alone()
+    {
+        var log = new Mock<ILogger<WarcraftLogsV2Client>>();
+        var client = Client(new Wcl { Forever = HttpStatusCode.NotFound, ForeverBody = @"{""message"": """"}" }, log.Object);
+
+        var refused = await Assert.ThrowsAsync<HttpRequestException>(
+            () => client.QueryAsync("{ worldData { regions { slug } } }", null, WowGameVersion.Forever));
+
+        Assert.Equal("WCL Forever request failed with HTTP 404.", refused.Message);
+        var lines = log.Invocations.Where(i => i.Method.Name == nameof(ILogger.Log)).Select(i => i.Arguments[2].ToString()).ToList();
+        Assert.Contains("[WCL v2] Forever site answered HTTP 404", lines);
+    }
+
+    [Fact]
+    public async Task What_the_site_said_is_not_shown_to_the_person_who_asked()
+    {
+        var site = new WclForeverLogSite(Client(new Wcl
+        {
+            Forever = HttpStatusCode.Unauthorized,
+            ForeverBody = @"{""status"":401,""error"":""To use the WoW Forever API, the API key must be opted into the new API rate limits. See https://forever.warcraftlogs.com/profile for opt-in.""}"
+        }));
+        var logs = new ForeverLogs(site, new MemoryCache(new MemoryCacheOptions { SizeLimit = 10 }), NullLogger<ForeverLogs>.Instance);
+
+        var answer = await logs.LatestAsync("Synthetic Guild", ForeverRegion.US);
+
+        Assert.Equal(ForeverLogStatus.Unreachable, answer.Status);
+        Assert.Equal("it answered HTTP 401", answer.Detail);
     }
 
     private sealed class MainIsDown : Wcl

@@ -300,8 +300,12 @@ namespace NinjaBotCore.Modules.Wow
                 : await _auth.SendAsync(FetchAccessTokenAsync, send, requestBudget.Token, cancellationToken);
             if (isolated && !response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("[WCL v2] Forever site answered HTTP {Status}", (int)response.StatusCode);
-                throw new HttpRequestException($"WCL Forever request failed with HTTP {(int)response.StatusCode}.", null, response.StatusCode);
+                // Its refusals say what is wrong with the key; see WclResponseBody.RefusalReasonAsync.
+                var reason = await WclResponseBody.RefusalReasonAsync(response, requestBudget.Token);
+                _logger.LogWarning("[WCL v2] Forever site answered HTTP {Status}{Reason}",
+                    (int)response.StatusCode, reason == null ? "" : ": " + reason);
+                throw new HttpRequestException(
+                    WclResponseBody.RefusalMessage("WCL Forever request", (int)response.StatusCode, reason), null, response.StatusCode);
             }
             EnsureWclSuccess(response, "GraphQL");
             var content = await ReadResponseAsync(response, requestBudget.Token);

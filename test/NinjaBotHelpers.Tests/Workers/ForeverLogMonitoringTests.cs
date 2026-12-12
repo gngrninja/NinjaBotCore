@@ -292,6 +292,52 @@ public class ForeverLogMonitoringTests : IDisposable
     }
 
     [Fact]
+    public async Task ARefusalIsLoggedInTheSitesOwnWords()
+    {
+        // The site answers 401 to a key that isn't opted in to its new rate limits, and only the body
+        // says so. Logged as "HttpRequestException", that went unexplained for two weeks.
+        await Seed(watch: Watch(1001), guild: Guild(1001, "Hippies"));
+        _sites.ForeverStatus = HttpStatusCode.Unauthorized;
+        _sites.ForeverRefusal = @"{""status"":401,""error"":""To use the WoW Forever API, the API key must be opted into the new API rate limits. See https://forever.warcraftlogs.com/profile for opt-in.""}";
+
+        await _worker.CheckForNewLogsAsync(CancellationToken.None);
+
+        var warnings = _log.Invocations
+            .Where(i => i.Method.Name == nameof(ILogger.Log) && (LogLevel)i.Arguments[0] == LogLevel.Warning)
+            .Select(i => i.Arguments[2].ToString()!)
+            .ToList();
+        var warning = Assert.Single(warnings, w => w.Contains("gave no server list"));
+        Assert.Contains("HTTP 401: To use the WoW Forever API, the API key must be opted into the new API rate limits.", warning);
+        Assert.Contains("trying again in 30 minutes", warning);
+    }
+
+    [Fact]
+    public async Task ARefusalWithNothingToReadIsLoggedByItsStatus()
+    {
+        await Seed(watch: Watch(1001), guild: Guild(1001, "Hippies"));
+        _sites.ForeverStatus = HttpStatusCode.NotFound;
+        _sites.ForeverRefusal = "<html>Not Found</html>";
+
+        await _worker.CheckForNewLogsAsync(CancellationToken.None);
+
+        var warnings = _log.Invocations
+            .Where(i => i.Method.Name == nameof(ILogger.Log) && (LogLevel)i.Arguments[0] == LogLevel.Warning)
+            .Select(i => i.Arguments[2].ToString()!)
+            .ToList();
+        var warning = Assert.Single(warnings, w => w.Contains("gave no server list"));
+        Assert.Contains("(WCL GraphQL failed with HTTP 404.)", warning);
+        Assert.DoesNotContain("html", warning);
+    }
+
+    [Fact]
+    public void AFailureThatIsNotARefusalIsLoggedByItsKindOnly()
+    {
+        Assert.Equal("TaskCanceledException", ForeverLogAddresses.Why(new TaskCanceledException("the request with its details")));
+        Assert.Equal("HttpRequestException", ForeverLogAddresses.Why(new HttpRequestException("No such host is known. (forever.warcraftlogs.com:443)")));
+        Assert.Equal("InvalidOperationException", ForeverLogAddresses.Why(new InvalidOperationException("WCL returned no data.")));
+    }
+
+    [Fact]
     public async Task ASiteThatAnswersNonsenseIsLeftAlone()
     {
         await Seed(watch: Watch(1001), guild: Guild(1001, "Hippies"));
@@ -520,6 +566,7 @@ public class ForeverLogMonitoringTests : IDisposable
         public readonly List<(string Path, JObject Body)> Posts = new();
 
         public HttpStatusCode ForeverStatus = HttpStatusCode.OK;
+        public string ForeverRefusal = "no";
         public string Servers = @"{""data"":{""worldData"":{""regions"":[]}}}";
         public Func<string, string, string, bool> HasGuild = (_, _, _) => false;
         public Func<string, string, string, string?> Report = (_, _, _) => null;
@@ -540,7 +587,7 @@ public class ForeverLogMonitoringTests : IDisposable
             }
             if (request.RequestUri.Host == "forever.warcraftlogs.com")
             {
-                if (ForeverStatus != HttpStatusCode.OK) return new HttpResponseMessage(ForeverStatus) { Content = new StringContent("no") };
+                if (ForeverStatus != HttpStatusCode.OK) return new HttpResponseMessage(ForeverStatus) { Content = new StringContent(ForeverRefusal) };
                 if (query.Contains("worldData")) return Json(Servers);
                 if (query.Contains("guildData")) return Json(Guilds(query));
                 return Json(Reports(query, Report));

@@ -102,7 +102,7 @@ internal sealed class ForeverLogAddresses
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                _logger.LogWarning("[LogMonitoring] Looking for Forever guilds on Warcraft Logs failed ({ErrorType})", ex.GetType().Name);
+                _logger.LogWarning("[LogMonitoring] Looking for Forever guilds on Warcraft Logs failed ({Why})", Why(ex));
                 break;
             }
 
@@ -158,9 +158,17 @@ internal sealed class ForeverLogAddresses
         {
             // Keep what was known, if anything, and don't ask again every cycle.
             _serversUntil = now + ServersRetry;
-            _logger.LogWarning("[LogMonitoring] Warcraft Logs' Forever site gave no server list ({ErrorType}); trying again in {Minutes} minutes",
-                ex.GetType().Name, ServersRetry.TotalMinutes);
+            _logger.LogWarning("[LogMonitoring] Warcraft Logs' Forever site gave no server list ({Why}); trying again in {Minutes} minutes",
+                Why(ex), ServersRetry.TotalMinutes);
         }
         return _servers;
     }
+
+    /// <summary>
+    /// What to log for a failure: the site's own status and words when it refused the request, which
+    /// name the cause (a key not opted in to the new rate limits reads as a bare 401 otherwise), and
+    /// only the kind of error for anything else.
+    /// </summary>
+    internal static string Why(Exception ex)
+        => ex is HttpRequestException { StatusCode: not null } refused ? refused.Message : ex.GetType().Name;
 }
