@@ -47,11 +47,40 @@ namespace NinjaBotCore.Services
             return Task.CompletedTask;
         }
 
+        /// <summary>How long a shard may stay disconnected before it is an error and not a blip.</summary>
+        internal static readonly TimeSpan ReconnectGrace = TimeSpan.FromMinutes(2);
+
+        /// <summary>
+        /// A disconnect on its own is routine: Discord asks each shard to reconnect several times a day
+        /// and Discord.Net reconnects by itself. Logged as errors, those lines were most of the bot's
+        /// error count and could set off the error alert. The error is kept for a shard that stays down.
+        /// </summary>
+        internal static LogLevel DisconnectLevel(Exception exception) =>
+            exception is GatewayReconnectException ? LogLevel.Information : LogLevel.Warning;
+
         private Task OnShardDisconnected(Exception exception, DiscordSocketClient shard)
         {
-            _logger.LogError("Shard {ShardId} disconnected: {Error}",
+            _logger.Log(DisconnectLevel(exception), "Shard {ShardId} disconnected: {Error}",
                 shard.ShardId, exception?.Message ?? "Unknown reason");
+            _ = ReportIfStillDownAsync(shard);
             return Task.CompletedTask;
+        }
+
+        private async Task ReportIfStillDownAsync(DiscordSocketClient shard)
+        {
+            try
+            {
+                await Task.Delay(ReconnectGrace);
+                if (shard.ConnectionState != ConnectionState.Connected)
+                {
+                    _logger.LogError("Shard {ShardId} has not reconnected {Minutes} minutes after a disconnect (state: {State})",
+                        shard.ShardId, ReconnectGrace.TotalMinutes, shard.ConnectionState);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not check whether shard {ShardId} reconnected", shard.ShardId);
+            }
         }
 
         private Task OnShardReady(DiscordSocketClient shard)
