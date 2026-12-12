@@ -828,15 +828,18 @@ namespace NinjaBotCore.Modules.Interactions.Crafting
             var cardUpdated = await CraftTicketUpdater.UpdateTicketAsync(_client, ticket, _logger,
                 threadNotification: isUnclaim
                     ? $"The crafter has released this ticket. It's open for a new crafter!"
-                    : $"This crafting request has been cancelled by {cancelledBy}.",
-                archiveThread: !isUnclaim);
+                    : $"This crafting request has been cancelled by {cancelledBy}.");
 
             var successMessage = isUnclaim
                 ? "You've released this crafting request. It's back open for others."
                 : "Your crafting request has been cancelled.";
-            await FollowupAsync(
+            Func<Task> reply = () => FollowupAsync(
                 WithReconciliationStatus(successMessage, cardUpdated),
                 ephemeral: true);
+            if (isUnclaim)
+                await reply();
+            else
+                await CraftTicketUpdater.ReplyThenCloseThreadAsync(reply, _client, ticket, _logger);
         }
 
         [SlashCommand("list", "View your active crafting requests")]

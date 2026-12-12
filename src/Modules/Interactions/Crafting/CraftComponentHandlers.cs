@@ -173,12 +173,13 @@ namespace NinjaBotCore.Modules.Interactions.Crafting
                 ? $" Thanks to <@{(ulong)ticket.CrafterId.Value}> for crafting **{ticket.ItemName}**."
                 : "";
             var cardUpdated = await CraftTicketUpdater.UpdateTicketAsync(_client, ticket, _logger,
-                threadNotification: $"Item received!{crafterMention} This ticket is now closed.",
-                archiveThread: true);
+                threadNotification: $"Item received!{crafterMention} This ticket is now closed.");
 
-            await FollowupAsync(
-                WithReconciliationStatus("Item received! The ticket has been closed.", cardUpdated),
-                ephemeral: true);
+            await CraftTicketUpdater.ReplyThenCloseThreadAsync(
+                () => FollowupAsync(
+                    WithReconciliationStatus("Item received! The ticket has been closed.", cardUpdated),
+                    ephemeral: true),
+                _client, ticket, _logger);
         }
 
         [ComponentInteraction("craft_gotit~*")]
@@ -207,12 +208,13 @@ namespace NinjaBotCore.Modules.Interactions.Crafting
             }
 
             var cardUpdated = await CraftTicketUpdater.UpdateTicketAsync(_client, ticket, _logger,
-                threadNotification: "Item received! This ticket is now closed.",
-                archiveThread: true);
+                threadNotification: "Item received! This ticket is now closed.");
 
-            await FollowupAsync(
-                WithReconciliationStatus("Got it! The ticket has been closed.", cardUpdated),
-                ephemeral: true);
+            await CraftTicketUpdater.ReplyThenCloseThreadAsync(
+                () => FollowupAsync(
+                    WithReconciliationStatus("Got it! The ticket has been closed.", cardUpdated),
+                    ephemeral: true),
+                _client, ticket, _logger);
         }
 
         [ComponentInteraction("craft_cancel~*")]
@@ -239,15 +241,18 @@ namespace NinjaBotCore.Modules.Interactions.Crafting
             var cardUpdated = await CraftTicketUpdater.UpdateTicketAsync(_client, ticket, _logger,
                 threadNotification: isUnclaim
                     ? $"The crafter has released this ticket. It's open for a new crafter!"
-                    : $"This crafting request has been cancelled by {cancelledBy}.",
-                archiveThread: !isUnclaim);
+                    : $"This crafting request has been cancelled by {cancelledBy}.");
 
             var successMessage = isUnclaim
                 ? "You've released this crafting request. It's back open for others."
                 : "The crafting request has been cancelled.";
-            await FollowupAsync(
+            Func<Task> reply = () => FollowupAsync(
                 WithReconciliationStatus(successMessage, cardUpdated),
                 ephemeral: true);
+            if (isUnclaim)
+                await reply();
+            else
+                await CraftTicketUpdater.ReplyThenCloseThreadAsync(reply, _client, ticket, _logger);
         }
 
         #region Join Role Handler

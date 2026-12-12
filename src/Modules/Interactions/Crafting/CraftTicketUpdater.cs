@@ -311,17 +311,7 @@ namespace NinjaBotCore.Modules.Interactions.Crafting
                 }
 
                 // Thread operations — resolve thread once and reuse
-                SocketThreadChannel? ticketThread = null;
-                if (ticket.ThreadId.HasValue)
-                {
-                    ticketThread = guild.GetThreadChannel((ulong)ticket.ThreadId.Value);
-                    if (ticketThread == null)
-                    {
-                        // Thread may not be in cache — try fetching it directly
-                        try { ticketThread = client.GetChannel((ulong)ticket.ThreadId.Value) as SocketThreadChannel; }
-                        catch { /* ignore */ }
-                    }
-                }
+                var ticketThread = ResolveThread(client, guild, ticket);
 
                 // Update the in-thread message
                 if (ticketThread != null && ticket.ThreadMessageId.HasValue)
@@ -352,17 +342,7 @@ namespace NinjaBotCore.Modules.Interactions.Crafting
 
                 // Close the thread (archive + lock)
                 if (archiveThread && ticketThread != null)
-                {
-                    try
-                    {
-                        await ticketThread.ModifyAsync(t =>
-                        {
-                            t.Locked = true;
-                            t.Archived = true;
-                        });
-                    }
-                    catch (Exception ex) { logger.LogWarning(ex, "Could not close thread {ThreadId}", ticket.ThreadId); }
-                }
+                    await LockAndArchiveAsync(ticketThread, ticket, logger);
 
                 return channelUpdated;
             }
@@ -371,6 +351,63 @@ namespace NinjaBotCore.Modules.Interactions.Crafting
                 logger.LogError(ex, "Error updating Discord message for craft ticket {TicketId}", ticket.Id);
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Sends the reply to whoever closed the ticket, then archives and locks its thread. The order
+        /// matters when the button or command was used inside that thread: once it is locked Discord
+        /// refuses the reply (error 160005, "Thread is locked") and the user is left with a failed
+        /// interaction for a ticket that did close. The thread is closed even when the reply fails.
+        /// </summary>
+        public static Task ReplyThenCloseThreadAsync(
+            Func<Task> reply,
+            DiscordShardedClient client,
+            CraftTicket ticket,
+            ILogger logger) =>
+            ReplyThenCloseAsync(reply, () => CloseThreadAsync(client, ticket, logger));
+
+        internal static async Task ReplyThenCloseAsync(Func<Task> reply, Func<Task> close)
+        {
+            try { await reply(); }
+            finally { await close(); }
+        }
+
+        /// <summary>Archives and locks the ticket's thread, if it has one. Never throws.</summary>
+        public static async Task CloseThreadAsync(DiscordShardedClient client, CraftTicket ticket, ILogger logger)
+        {
+            try
+            {
+                var thread = ResolveThread(client, client.GetGuild((ulong)ticket.GuildId), ticket);
+                if (thread != null) await LockAndArchiveAsync(thread, ticket, logger);
+            }
+            catch (Exception ex) { logger.LogWarning(ex, "Could not close thread {ThreadId}", ticket.ThreadId); }
+        }
+
+        private static SocketThreadChannel? ResolveThread(DiscordShardedClient client, SocketGuild? guild, CraftTicket ticket)
+        {
+            if (!ticket.ThreadId.HasValue) return null;
+
+            var thread = guild?.GetThreadChannel((ulong)ticket.ThreadId.Value);
+            if (thread == null)
+            {
+                // Thread may not be in cache — try fetching it directly
+                try { thread = client.GetChannel((ulong)ticket.ThreadId.Value) as SocketThreadChannel; }
+                catch { /* ignore */ }
+            }
+            return thread;
+        }
+
+        private static async Task LockAndArchiveAsync(SocketThreadChannel thread, CraftTicket ticket, ILogger logger)
+        {
+            try
+            {
+                await thread.ModifyAsync(t =>
+                {
+                    t.Locked = true;
+                    t.Archived = true;
+                });
+            }
+            catch (Exception ex) { logger.LogWarning(ex, "Could not close thread {ThreadId}", ticket.ThreadId); }
         }
     }
 }
